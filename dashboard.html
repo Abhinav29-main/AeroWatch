@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AeroWatch — Kernel Process Watchdog</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<style>
+  :root {
+    --bg: #0a0a0b;
+    --panel: #111113;
+    --border: rgba(255,255,255,0.08);
+    --border-soft: rgba(255,255,255,0.05);
+    --text: #eaeaec;
+    --dim: #86868c;
+    --dimmer: #56565c;
+    --accent: #34d399;
+    --accent-soft: rgba(52,211,153,0.12);
+    --secondary: #60a5fa;
+    --danger: #f5455c;
+    --danger-soft: rgba(245,69,92,0.10);
+  }
+  * { box-sizing: border-box; }
+  html, body { background: var(--bg); }
+  body {
+    font-family: 'Inter', sans-serif;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "ss01" on, "cv01" on;
+  }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+
+  .label {
+    font-size: 11px; font-weight: 500; letter-spacing: 0.02em;
+    color: var(--dim); text-transform: uppercase;
+  }
+
+  .dot-live {
+    animation: dot-live 2.2s ease-in-out infinite;
+  }
+  @keyframes dot-live {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  .row-anomaly { position: relative; background-color: rgba(245,69,92,0.035); }
+  .row-anomaly::before {
+    content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 2px;
+    background: var(--danger);
+  }
+  table tbody tr { transition: background-color 0.15s ease; }
+  table tbody tr:hover:not(.row-anomaly) { background-color: rgba(255,255,255,0.02); }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 3px; }
+
+  .fade-in { animation: fadeIn 0.5s ease both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .log-line { animation: logIn 0.25s ease both; }
+  @keyframes logIn { from { opacity: 0; } to { opacity: 1; } }
+
+  .modal-backdrop { background: rgba(6,6,7,0.72); backdrop-filter: blur(3px); }
+
+  input:focus, button:focus-visible { outline: 2px solid var(--secondary); outline-offset: 1px; }
+
+  .btn-kill {
+    color: var(--dim); border: 1px solid var(--border);
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .btn-kill:hover { color: var(--danger); border-color: rgba(245,69,92,0.4); background: var(--danger-soft); }
+
+  .stat-num { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
+</style>
+</head>
+<body class="min-h-screen">
+
+<div class="max-w-[1200px] mx-auto px-6 py-12">
+
+  <!-- HEADER -->
+  <header class="flex items-center justify-between mb-10 fade-in">
+    <div class="flex items-center gap-2.5">
+      <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
+        <rect x="1" y="1" width="20" height="20" rx="5" stroke="var(--accent)" stroke-width="1.5"/>
+        <circle cx="11" cy="11" r="3" fill="var(--accent)"/>
+      </svg>
+      <span class="font-semibold text-[15px] tracking-tight">AeroWatch</span>
+      <span class="label ml-1 hidden sm:inline">Kernel Process Watchdog</span>
+    </div>
+
+    <div class="flex items-center gap-4">
+      <div class="flex items-center gap-2">
+        <span id="statusDot" class="w-1.5 h-1.5 rounded-full dot-live" style="background:var(--accent)"></span>
+        <span id="statusText" class="mono text-xs" style="color:var(--dim)">connecting</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- backend config -->
+  <div class="flex flex-wrap items-center gap-x-6 gap-y-2 mb-8 mono text-xs fade-in">
+    <div class="flex items-center gap-2">
+      <span style="color:var(--dimmer)">backend</span>
+      <input id="backendUrl" type="text" value="http://localhost:8080"
+        class="mono text-xs bg-transparent border-b px-0.5 py-0.5 w-52"
+        style="border-color:var(--border); color:var(--dim);">
+    </div>
+    <div class="flex items-center gap-2">
+      <span style="color:var(--dimmer)">api token</span>
+      <input id="apiToken" type="password" placeholder="AEROWATCH_API_TOKEN"
+        class="mono text-xs bg-transparent border-b px-0.5 py-0.5 w-52"
+        style="border-color:var(--border); color:var(--dim);">
+      <span class="text-[10px]" style="color:var(--dimmer)">needed only to kill a process</span>
+    </div>
+  </div>
+
+  <!-- STAT ROW - inline, not boxed -->
+  <div class="flex flex-wrap items-baseline gap-x-10 gap-y-4 mb-9 pb-9 fade-in" style="border-bottom: 1px solid var(--border-soft)">
+    <div>
+      <div class="label mb-1.5">Tracked processes</div>
+      <div class="flex items-end gap-2">
+        <div id="metricTotal" class="stat-num">—</div>
+        <svg id="totalSpark" width="52" height="22" viewBox="0 0 52 22" class="mb-1"></svg>
+      </div>
+    </div>
+    <div>
+      <div class="label mb-1.5">Highest CPU load</div>
+      <div class="flex items-baseline gap-2">
+        <span id="metricTop" class="stat-num text-2xl">—</span>
+        <span id="metricTopSub" class="mono text-xs" style="color:var(--dimmer)"></span>
+      </div>
+    </div>
+    <div>
+      <div class="label mb-1.5">System status</div>
+      <div id="sysText" class="stat-num text-2xl" style="color:var(--accent)">Nominal</div>
+    </div>
+  </div>
+
+  <!-- CHART + LOG -->
+  <div class="grid grid-cols-1 lg:grid-cols-[1fr_280px] gap-4 mb-4 fade-in">
+    <div class="panel p-6">
+      <div class="flex items-center justify-between mb-5">
+        <span class="label">CPU load — top processes</span>
+        <div id="chartLegend" class="flex gap-4 mono text-[11px]"></div>
+      </div>
+      <div class="h-52"><canvas id="cpuChart"></canvas></div>
+    </div>
+
+    <div class="panel p-5 flex flex-col">
+      <span class="label mb-3">Event log</span>
+      <div id="eventLog" class="mono text-[11px] leading-relaxed overflow-y-auto flex-1 space-y-1.5" style="max-height: 232px;"></div>
+    </div>
+  </div>
+
+  <!-- TABLE -->
+  <div class="panel fade-in">
+    <div class="flex items-center justify-between p-5" style="border-bottom: 1px solid var(--border-soft)">
+      <span class="label">Process table</span>
+      <div class="relative">
+        <i data-lucide="search" class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2" style="color:var(--dimmer)"></i>
+        <input id="searchInput" type="text" placeholder="filter by name"
+          class="mono text-xs bg-transparent border pl-7 pr-3 py-1.5 w-56 rounded-md"
+          style="border-color:var(--border); color:var(--text);">
+      </div>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left label" style="border-bottom: 1px solid var(--border-soft)">
+            <th class="px-5 py-2.5 font-medium">Host</th>
+            <th class="px-5 py-2.5 font-medium">PID</th>
+            <th class="px-5 py-2.5 font-medium">Process</th>
+            <th class="px-5 py-2.5 font-medium">CPU</th>
+            <th class="px-5 py-2.5 font-medium">Trend</th>
+            <th class="px-5 py-2.5 font-medium">RAM</th>
+            <th class="px-5 py-2.5 font-medium">Status</th>
+            <th class="px-5 py-2.5 font-medium text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody id="rows" class="mono text-[13px]" style="divide-y: var(--border-soft)"></tbody>
+      </table>
+      <div id="emptyState" class="hidden text-center py-14" style="color:var(--dimmer)">
+        <p class="text-sm">No processes match your filter</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="text-center mt-10">
+    <span class="label opacity-40">AeroWatch — eBPF sensor + Java analytical engine</span>
+  </footer>
+</div>
+
+<!-- KILL CONFIRMATION MODAL -->
+<div id="killModal" class="fixed inset-0 z-50 hidden items-center justify-center modal-backdrop">
+  <div class="panel w-full max-w-[360px] mx-4 p-6 fade-in">
+    <div class="flex items-center gap-3 mb-4">
+      <div class="w-9 h-9 rounded-lg flex items-center justify-center" style="background:var(--danger-soft)">
+        <i data-lucide="octagon-x" class="w-4 h-4" style="color:var(--danger)"></i>
+      </div>
+      <div>
+        <h3 class="font-semibold text-[14px]">Terminate process</h3>
+        <p class="text-xs mt-0.5" style="color:var(--dimmer)">Requests termination — cannot be undone</p>
+      </div>
+    </div>
+    <div class="rounded-lg p-3 mb-5 mono text-xs" style="background: rgba(255,255,255,0.02); border: 1px solid var(--border-soft)">
+      <div class="flex justify-between mb-1"><span style="color:var(--dimmer)">Host</span><span id="modalHost">—</span></div>
+      <div class="flex justify-between mb-1"><span style="color:var(--dimmer)">PID</span><span id="modalPid">—</span></div>
+      <div class="flex justify-between"><span style="color:var(--dimmer)">Process</span><span id="modalComm">—</span></div>
+    </div>
+    <div class="flex gap-2.5">
+      <button id="modalCancel" class="flex-1 py-2 rounded-lg border text-[13px] font-medium hover:bg-white/5" style="border-color:var(--border)">Cancel</button>
+      <button id="modalConfirm" class="flex-1 py-2 rounded-lg text-[13px] font-semibold" style="background:var(--danger); color:#0a0a0b">Kill process</button>
+    </div>
+  </div>
+</div>
+
+<script>
+lucide.createIcons();
+
+const POLL_MS = 2000;
+const MAX_HISTORY_POINTS = 30;
+const MAX_LOG_LINES = 40;
+let latestData = [];
+let pendingKill = null; // { host, pid, comm }
+const knownPids = new Set();
+const anomalyPids = new Set();
+const totalHistory = [];
+let firstConnect = true;
+const pidHistory = {}; // pid -> array of recent cpu_pct values, for inline sparklines
+const SPARK_POINTS = 20;
+
+const backendUrlEl = document.getElementById('backendUrl');
+const apiTokenEl = document.getElementById('apiToken');
+const statusDot = document.getElementById('statusDot');
+const statusText = document.getElementById('statusText');
+const sysText = document.getElementById('sysText');
+const eventLog = document.getElementById('eventLog');
+
+function backendUrl() { return backendUrlEl.value.replace(/\/$/, ''); }
+
+function logEvent(text, color) {
+  const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+  const line = document.createElement('div');
+  line.className = 'log-line';
+  line.innerHTML = `<span style="color:#3f3f45">${time}</span>  <span style="color:${color || '#86868c'}">${text}</span>`;
+  eventLog.prepend(line);
+  while (eventLog.children.length > MAX_LOG_LINES) eventLog.removeChild(eventLog.lastChild);
+}
+
+// ---------- Chart ----------
+const ctx = document.getElementById('cpuChart').getContext('2d');
+const gradA = ctx.createLinearGradient(0, 0, 0, 200);
+gradA.addColorStop(0, 'rgba(52,211,153,0.22)');
+gradA.addColorStop(1, 'rgba(52,211,153,0.0)');
+const gradB = ctx.createLinearGradient(0, 0, 0, 200);
+gradB.addColorStop(0, 'rgba(96,165,250,0.18)');
+gradB.addColorStop(1, 'rgba(96,165,250,0.0)');
+
+const chart = new Chart(ctx, {
+  type: 'line',
+  data: { labels: [], datasets: [
+    { label: '—', data: [], borderColor: '#34d399', backgroundColor: gradA, fill: true, tension: 0.35, pointRadius: 0, borderWidth: 1.75 },
+    { label: '—', data: [], borderColor: '#60a5fa', backgroundColor: gradB, fill: true, tension: 0.35, pointRadius: 0, borderWidth: 1.75 },
+  ]},
+  options: {
+    responsive: true, maintainAspectRatio: false,
+    interaction: { intersect: false, mode: 'index' },
+    plugins: { legend: { display: false }, tooltip: {
+      backgroundColor: '#111113', borderColor: 'rgba(255,255,255,0.1)', borderWidth: 1,
+      titleFont: { family: 'JetBrains Mono', size: 11 }, bodyFont: { family: 'JetBrains Mono', size: 11 },
+      padding: 10, cornerRadius: 6,
+    }},
+    scales: {
+      x: { grid: { display: false }, ticks: { display: false } },
+      y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.04)' },
+        ticks: { color: '#56565c', font: { family: 'JetBrains Mono', size: 10 }, callback: v => v + '%' } }
+    }
+  }
+});
+
+function updateChart(data) {
+  const top2 = [...data].sort((a,b) => b.cpu_pct - a.cpu_pct).slice(0, 2);
+  const legendEl = document.getElementById('chartLegend');
+  legendEl.innerHTML = top2.map((p, i) => `
+    <span class="flex items-center gap-1.5" style="color:${i===0?'#34d399':'#60a5fa'}">
+      <span class="w-1.5 h-1.5 rounded-full" style="background:${i===0?'#34d399':'#60a5fa'}"></span>${p.comm}
+    </span>`).join('');
+
+  const now = new Date().toLocaleTimeString('en-US', { hour12: false });
+  chart.data.labels.push(now);
+  if (chart.data.labels.length > MAX_HISTORY_POINTS) chart.data.labels.shift();
+
+  top2.forEach((p, i) => {
+    chart.data.datasets[i].label = p.comm;
+    chart.data.datasets[i].data.push(p.cpu_pct);
+    if (chart.data.datasets[i].data.length > MAX_HISTORY_POINTS) chart.data.datasets[i].data.shift();
+  });
+  for (let i = top2.length; i < 2; i++) {
+    chart.data.datasets[i].data.push(null);
+    if (chart.data.datasets[i].data.length > MAX_HISTORY_POINTS) chart.data.datasets[i].data.shift();
+  }
+  chart.update('none');
+}
+
+// ---------- Polling ----------
+async function poll() {
+  try {
+    const res = await fetch(backendUrl() + '/telemetry');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (firstConnect) { firstConnect = false; logEvent('sensor stream connected', '#34d399'); }
+    trackEvents(data);
+    latestData = data;
+    renderAll(data);
+    setStatus(true, data.length, data.filter(p => p.anomaly).length);
+  } catch (e) {
+    setStatus(false, 0);
+  }
+}
+
+function trackEvents(data) {
+  const currentPids = new Set(data.map(p => p.pid));
+  data.forEach(p => {
+    if (!knownPids.has(p.pid)) {
+      knownPids.add(p.pid);
+      logEvent(`exec — pid ${p.pid} (${p.comm})`, '#86868c');
+    }
+    if (p.anomaly && !anomalyPids.has(p.pid)) {
+      anomalyPids.add(p.pid);
+      const reasonText = p.reason ? p.reason : `at ${p.cpu_pct.toFixed(1)}% cpu`;
+      logEvent(`anomaly — pid ${p.pid} (${p.comm}) — ${reasonText}`, '#f5455c');
+    }
+    if (!p.anomaly && anomalyPids.has(p.pid)) anomalyPids.delete(p.pid);
+  });
+  [...knownPids].forEach(pid => {
+    if (!currentPids.has(pid)) { knownPids.delete(pid); anomalyPids.delete(pid); }
+  });
+}
+
+function setStatus(ok, count, anomalyCount) {
+  if (ok) {
+    statusDot.style.background = 'var(--accent)';
+    statusText.textContent = `${count} processes`;
+    if (anomalyCount > 0) {
+      sysText.textContent = anomalyCount === 1 ? '1 Anomaly' : `${anomalyCount} Anomalies`;
+      sysText.style.color = 'var(--danger)';
+    } else {
+      sysText.textContent = 'Nominal';
+      sysText.style.color = 'var(--accent)';
+    }
+  } else {
+    statusDot.style.background = 'var(--danger)';
+    statusText.textContent = 'unreachable';
+    sysText.textContent = 'Offline';
+    sysText.style.color = 'var(--danger)';
+  }
+}
+
+function renderTotalSpark() {
+  totalHistory.push(latestData.length);
+  if (totalHistory.length > SPARK_POINTS) totalHistory.shift();
+  const el = document.getElementById('totalSpark');
+  if (totalHistory.length < 2) { el.innerHTML = ''; return; }
+  const w = 52, h = 22;
+  const max = Math.max(...totalHistory, 1);
+  const min = Math.min(...totalHistory);
+  const range = Math.max(max - min, 1);
+  const step = w / (SPARK_POINTS - 1);
+  const startIdx = SPARK_POINTS - totalHistory.length;
+  const pts = totalHistory.map((v, i) => {
+    const x = (startIdx + i) * step;
+    const y = h - ((v - min) / range) * (h - 4) - 2;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  el.innerHTML = `<polyline points="${pts}" fill="none" stroke="#34d399" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/>`;
+}
+
+function renderAll(data) {
+  document.getElementById('metricTotal').textContent = data.length;
+  renderTotalSpark();
+  const top = [...data].sort((a,b) => b.cpu_pct - a.cpu_pct)[0];
+  if (top) {
+    document.getElementById('metricTop').textContent = top.cpu_pct.toFixed(1) + '%';
+    document.getElementById('metricTopSub').textContent = `${top.comm} · pid ${top.pid}`;
+  }
+  updateChart(data);
+  renderTable(data);
+}
+
+function sparkline(pid, color) {
+  const series = pidHistory[pid] || [];
+  if (series.length < 2) return `<span style="color:var(--dimmer)">—</span>`;
+  const w = 56, h = 20, max = 100;
+  const step = w / (SPARK_POINTS - 1);
+  const startIdx = SPARK_POINTS - series.length;
+  const pts = series.map((v, i) => {
+    const x = (startIdx + i) * step;
+    const y = h - (Math.min(v, max) / max) * (h - 2) - 1;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" class="inline-block align-middle">
+    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+  </svg>`;
+}
+
+function renderTable(data) {
+  data.forEach(p => {
+    if (!pidHistory[p.pid]) pidHistory[p.pid] = [];
+    pidHistory[p.pid].push(p.cpu_pct);
+    if (pidHistory[p.pid].length > SPARK_POINTS) pidHistory[p.pid].shift();
+  });
+
+  const query = document.getElementById('searchInput').value.trim().toLowerCase();
+  const filtered = data.filter(p => p.comm.toLowerCase().includes(query)).sort((a,b) => b.cpu_pct - a.cpu_pct);
+
+  const tbody = document.getElementById('rows');
+  const emptyState = document.getElementById('emptyState');
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '';
+    emptyState.classList.remove('hidden');
+    return;
+  }
+  emptyState.classList.add('hidden');
+
+  tbody.innerHTML = filtered.map(p => `
+    <tr class="${p.anomaly ? 'row-anomaly' : ''}" style="border-top: 1px solid var(--border-soft)">
+      <td class="px-5 py-3" style="color:var(--dimmer)">${escapeHtml(p.host || 'unknown')}</td>
+      <td class="px-5 py-3" style="color:var(--dimmer)">${p.pid}</td>
+      <td class="px-5 py-3 font-medium" style="color:var(--text); max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(p.comm)}">${escapeHtml(p.comm)}</td>
+      <td class="px-5 py-3">${p.cpu_pct.toFixed(1)}<span style="color:var(--dimmer)">%</span></td>
+      <td class="px-5 py-3">${sparkline(p.pid, p.anomaly ? '#f5455c' : '#60a5fa')}</td>
+      <td class="px-5 py-3">${(p.rss_kb / 1024).toFixed(1)}<span style="color:var(--dimmer)"> MB</span></td>
+      <td class="px-5 py-3">
+        ${p.anomaly
+          ? `<span style="color:var(--danger)" title="${escapeHtml(p.reason || '')}">anomaly</span>`
+          : `<span style="color:var(--dimmer)">ok</span>`}
+      </td>
+      <td class="px-5 py-3 text-right">
+        <button data-host="${escapeHtml(p.host || 'unknown')}" data-pid="${p.pid}" data-comm="${escapeHtml(p.comm)}"
+          class="kill-btn text-[11px] font-medium px-2.5 py-1 rounded-md">
+          Kill
+        </button>
+      </td>
+    </tr>
+  `).join('');
+
+  document.querySelectorAll('.kill-btn').forEach(btn => {
+    btn.addEventListener('click', () => openKillModal(btn.dataset.host, btn.dataset.pid, btn.dataset.comm));
+  });
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+// ---------- Kill modal ----------
+const killModal = document.getElementById('killModal');
+function openKillModal(host, pid, comm) {
+  pendingKill = { host, pid, comm };
+  document.getElementById('modalHost').textContent = host;
+  document.getElementById('modalPid').textContent = pid;
+  document.getElementById('modalComm').textContent = comm;
+  killModal.classList.remove('hidden');
+  killModal.classList.add('flex');
+}
+function closeKillModal() {
+  killModal.classList.add('hidden');
+  killModal.classList.remove('flex');
+  pendingKill = null;
+}
+document.getElementById('modalCancel').addEventListener('click', closeKillModal);
+killModal.addEventListener('click', (e) => { if (e.target === killModal) closeKillModal(); });
+
+document.getElementById('modalConfirm').addEventListener('click', async () => {
+  if (!pendingKill) return;
+  const { host, pid } = pendingKill;
+  const btn = document.getElementById('modalConfirm');
+  const originalText = btn.textContent;
+  btn.textContent = 'Requesting…';
+  btn.disabled = true;
+  try {
+    const token = apiTokenEl.value.trim();
+    const res = await fetch(`${backendUrl()}/kill`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...(token ? { 'Authorization': 'Bearer ' + token } : {}),
+      },
+      body: new URLSearchParams({ host, pid }).toString(),
+    });
+    const result = await res.json();
+    if (res.status === 401) {
+      logEvent(`termination request rejected — pid ${pid} — check API token`, '#f5455c');
+    } else if (result.dispatched) {
+      logEvent(`termination requested — host ${host} pid ${pid} (dispatched to sensor, awaiting confirmation via telemetry)`, '#34d399');
+    } else {
+      logEvent(`termination NOT dispatched — host ${host} pid ${pid} — status ${result.status || res.status}`, '#f5455c');
+    }
+  } catch (e) {
+    logEvent(`termination request failed — host ${host} pid ${pid}`, '#f5455c');
+  } finally {
+    btn.textContent = originalText;
+    btn.disabled = false;
+    closeKillModal();
+    poll();
+  }
+});
+
+document.getElementById('searchInput').addEventListener('input', () => renderTable(latestData));
+
+setInterval(poll, POLL_MS);
+poll();
+</script>
+</body>
+</html>
