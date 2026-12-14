@@ -191,6 +191,6 @@ Sensor-side changes beyond the backend spec:
   `KILL <pid>` all day and nothing would happen, because nothing on the
   sensor side was listening. There's now a dedicated `kill_listener_loop`
   thread that reads newline-delimited `KILL <pid>` commands off the same
-  TCP connection and calls `os.kill(pid, signal.SIGKILL)` locally. This
+  TCP connection and calls `os.kill(pid, signal.SIGTERM)` locally after checking that the PID is tracked and is not PID 1 or the sensor itself. This
   was the one gap that would have made the live demo's "kill" step
   silently do nothing — fixed now.
