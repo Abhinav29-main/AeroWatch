@@ -235,7 +235,7 @@ const knownPids = new Set();
 const anomalyPids = new Set();
 const totalHistory = [];
 let firstConnect = true;
-const pidHistory = {}; // pid -> array of recent cpu_pct values, for inline sparklines
+const pidHistory = {}; // host|pid -> recent CPU samples (PIDs are host-local)
 const SPARK_POINTS = 20;
 
 const backendUrlEl = document.getElementById('backendUrl');
@@ -251,7 +251,13 @@ function logEvent(text, color) {
   const time = new Date().toLocaleTimeString('en-US', { hour12: false });
   const line = document.createElement('div');
   line.className = 'log-line';
-  line.innerHTML = `<span style="color:#3f3f45">${time}</span>  <span style="color:${color || '#86868c'}">${text}</span>`;
+  const timeNode = document.createElement('span');
+  timeNode.style.color = '#3f3f45';
+  timeNode.textContent = time + '  ';
+  const messageNode = document.createElement('span');
+  messageNode.style.color = color || '#86868c';
+  messageNode.textContent = text;
+  line.append(timeNode, messageNode);
   eventLog.prepend(line);
   while (eventLog.children.length > MAX_LOG_LINES) eventLog.removeChild(eventLog.lastChild);
 }
@@ -292,7 +298,7 @@ function updateChart(data) {
   const legendEl = document.getElementById('chartLegend');
   legendEl.innerHTML = top2.map((p, i) => `
     <span class="flex items-center gap-1.5" style="color:${i===0?'#34d399':'#60a5fa'}">
-      <span class="w-1.5 h-1.5 rounded-full" style="background:${i===0?'#34d399':'#60a5fa'}"></span>${p.comm}
+      <span class="w-1.5 h-1.5 rounded-full" style="background:${i===0?'#34d399':'#60a5fa'}"></span>${escapeHtml(p.comm)}
     </span>`).join('');
 
   const now = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -328,18 +334,19 @@ async function poll() {
 }
 
 function trackEvents(data) {
-  const currentPids = new Set(data.map(p => p.pid));
+  const currentPids = new Set(data.map(p => `${p.host || 'unknown'}|${p.pid}`));
   data.forEach(p => {
-    if (!knownPids.has(p.pid)) {
-      knownPids.add(p.pid);
-      logEvent(`exec — pid ${p.pid} (${p.comm})`, '#86868c');
+    const processKey = `${p.host || 'unknown'}|${p.pid}`;
+    if (!knownPids.has(processKey)) {
+      knownPids.add(processKey);
+      logEvent(`process observed — ${processKey} (${p.comm})`, '#86868c');
     }
-    if (p.anomaly && !anomalyPids.has(p.pid)) {
-      anomalyPids.add(p.pid);
+    if (p.anomaly && !anomalyPids.has(processKey)) {
+      anomalyPids.add(processKey);
       const reasonText = p.reason ? p.reason : `at ${p.cpu_pct.toFixed(1)}% cpu`;
       logEvent(`anomaly — pid ${p.pid} (${p.comm}) — ${reasonText}`, '#f5455c');
     }
-    if (!p.anomaly && anomalyPids.has(p.pid)) anomalyPids.delete(p.pid);
+    if (!p.anomaly && anomalyPids.has(processKey)) anomalyPids.delete(processKey);
   });
   [...knownPids].forEach(pid => {
     if (!currentPids.has(pid)) { knownPids.delete(pid); anomalyPids.delete(pid); }
@@ -396,8 +403,8 @@ function renderAll(data) {
   renderTable(data);
 }
 
-function sparkline(pid, color) {
-  const series = pidHistory[pid] || [];
+function sparkline(processKey, color) {
+  const series = pidHistory[processKey] || [];
   if (series.length < 2) return `<span style="color:var(--dimmer)">—</span>`;
   const w = 56, h = 20, max = 100;
   const step = w / (SPARK_POINTS - 1);
@@ -414,9 +421,10 @@ function sparkline(pid, color) {
 
 function renderTable(data) {
   data.forEach(p => {
-    if (!pidHistory[p.pid]) pidHistory[p.pid] = [];
-    pidHistory[p.pid].push(p.cpu_pct);
-    if (pidHistory[p.pid].length > SPARK_POINTS) pidHistory[p.pid].shift();
+    const processKey = `${p.host || 'unknown'}|${p.pid}`;
+    if (!pidHistory[processKey]) pidHistory[processKey] = [];
+    pidHistory[processKey].push(p.cpu_pct);
+    if (pidHistory[processKey].length > SPARK_POINTS) pidHistory[processKey].shift();
   });
 
   const query = document.getElementById('searchInput').value.trim().toLowerCase();
@@ -438,7 +446,7 @@ function renderTable(data) {
       <td class="px-5 py-3" style="color:var(--dimmer)">${p.pid}</td>
       <td class="px-5 py-3 font-medium" style="color:var(--text); max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(p.comm)}">${escapeHtml(p.comm)}</td>
       <td class="px-5 py-3">${p.cpu_pct.toFixed(1)}<span style="color:var(--dimmer)">%</span></td>
-      <td class="px-5 py-3">${sparkline(p.pid, p.anomaly ? '#f5455c' : '#60a5fa')}</td>
+      <td class="px-5 py-3">${sparkline(`${p.host || 'unknown'}|${p.pid}`, p.anomaly ? '#f5455c' : '#60a5fa')}</td>
       <td class="px-5 py-3">${(p.rss_kb / 1024).toFixed(1)}<span style="color:var(--dimmer)"> MB</span></td>
       <td class="px-5 py-3">
         ${p.anomaly
