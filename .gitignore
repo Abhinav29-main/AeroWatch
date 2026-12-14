@@ -1,4 +1,23 @@
+# Java build output
 *.class
-.env
-*.log
+
+# Python
 __pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+
+# Logs and local runtime files
+*.log
+*.out
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
