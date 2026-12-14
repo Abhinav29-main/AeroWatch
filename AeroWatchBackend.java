@@ -166,6 +166,18 @@ public class AeroWatchBackend {
                     registeredWriter = writer;
                     sensorWriters.put(registeredHost, writer);
                     System.out.println("[backend] registered sensor for host=" + registeredHost);
+                } else if (!registeredHost.equals(m.host)) {
+                    // A TCP sensor connection is bound to the first host identity
+                    // it reports. Do not let one connection inject telemetry for
+                    // another host and corrupt fleet routing/state.
+                    System.out.println("[backend] rejected host change on sensor connection: registered="
+                            + registeredHost + " reported=" + m.host);
+                    continue;
+                }
+                if (m.pid <= 0 || !Double.isFinite(m.cpuPct) || m.cpuPct < 0
+                        || m.cpuPct > 10000 || m.rssKb < 0 || !Double.isFinite(m.ts)) {
+                    System.out.println("[backend] rejected invalid metrics from host=" + registeredHost);
+                    continue;
                 }
                 evaluateAnomaly(m);
                 processes.put(key(m.host, m.pid), m);
