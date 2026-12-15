@@ -141,9 +141,16 @@ def read_proc_metrics(pid):
     """Read CPU ticks and RSS (KB) for a pid from /proc. Returns None if gone."""
     try:
         with open(f"/proc/{pid}/stat") as f:
-            fields = f.read().split()
-        utime = int(fields[13])
-        stime = int(fields[14])
+            raw_stat = f.read().strip()
+        # comm (field 2) is parenthesized and may itself contain spaces
+        # or ')' characters. Split only after its final closing parenthesis.
+        closing_paren = raw_stat.rfind(")")
+        if closing_paren < 0:
+            return None
+        fields = raw_stat[closing_paren + 2:].split()  # starts at field 3 (state)
+        # utime/stime are fields 14/15; relative to field 3 these are 11/12.
+        utime = int(fields[11])
+        stime = int(fields[12])
         with open(f"/proc/{pid}/status") as f:
             status = f.read()
         rss_kb = 0
@@ -237,9 +244,17 @@ def kill_listener_loop(sock):
         except ValueError:
             print(f"[sensor] ignoring KILL with non-numeric pid: {line!r}")
             continue
+        # Only allow termination of processes this sensor currently tracks.
+        # This is a safety guard, not strong authorization: the TCP ingest
+        # channel itself must be protected by a trusted network/VPN in production.
+        with tracked_lock:
+            is_tracked = pid in tracked_pids
+        if pid <= 1 or pid == os.getpid() or not is_tracked:
+            print(f"[sensor] KILL rejected for pid={pid} -> not an eligible tracked process")
+            continue
         try:
-            os.kill(pid, signal.SIGKILL)
-            print(f"[sensor] KILL received for pid={pid} -> SIGKILL sent")
+            os.kill(pid, signal.SIGTERM)
+            print(f"[sensor] KILL received for pid={pid} -> SIGTERM sent")
         except ProcessLookupError:
             print(f"[sensor] KILL received for pid={pid} -> process already gone")
         except PermissionError:
@@ -270,6 +285,10 @@ def main():
                               "(defaults to this machine's hostname). Letters, digits, dot, underscore, "
                               "dash only, max 64 chars - must match the backend's validation pattern.")
     args = parser.parse_args()
+    if args.port < 1 or args.port > 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.interval <= 0:
+        parser.error("--interval must be greater than zero")
 
     global DEVICE_NAME
     DEVICE_NAME = args.device_name or socket.gethostname()
